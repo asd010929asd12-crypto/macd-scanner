@@ -117,10 +117,12 @@ button:disabled{opacity:.6;cursor:default}
 <div class="panel settings" id="settings">
   <label>掃描前 N 檔（USDT 交易量排行）<input type="number" id="topN" min="20" max="300" step="10"></label>
   <label>接近零軸倍數（× 20根標準差）<input type="number" id="stdMult" min="0.1" max="5" step="0.1"></label>
-  <label>最低貼近度 %（低於此值不顯示）<input type="number" id="minClose" min="0" max="100" step="5"></label>
+  <label>最低貼近度 %（0＝不限制，規則本身沒有這條）<input type="number" id="minClose" min="0" max="100" step="5"></label>
+  <label>Stoch K 超賣門檻（🚀 需低於）<input type="number" id="stLo" min="1" max="99" step="1"></label>
+  <label>Stoch K 超買門檻（💀 需高於）<input type="number" id="stHi" min="1" max="99" step="1"></label>
+  <label>15m 濾網：回看幾根<input type="number" id="fLook" min="1" max="48" step="1"></label>
   <label>突兀量 黃（× 前一根）<input type="number" id="vm1" min="1" max="20" step="0.1"></label>
-  <label>突兀量 紫（× 前一根）<input type="number" id="vm2" min="1" max="30" step="0.1"></label>
-  <label>突兀量檢查最近幾根<input type="number" id="abLook" min="1" max="10" step="1"></label>
+  <label>突兀量 紫 ⭐（× 前一根）<input type="number" id="vm2" min="1" max="30" step="0.1"></label>
   <label>方向篩選
     <select id="fDir"><option value="0">全部</option><option value="1">只看 🚀 反彈</option><option value="-1">只看 💀 回調</option></select></label>
   <label>排序
@@ -144,9 +146,10 @@ button:disabled{opacity:.6;cursor:default}
 <div class="grid" id="grid"></div>
 
 <div class="legend">
-  <b>怎麼讀：</b>
-  規則同 Babayaga 指標：MACD 快線接近零軸（|MACD| &lt; 20根標準差×倍數），且慢線與快線同在零軸上方＝<span style="color:var(--up)">🚀 反彈（多）</span>；同在下方＝<span style="color:var(--dn)">💀 回調（空）</span>。「連續符合」1 代表剛出現。此處未含 Stoch 與 15m 突兀量濾網。
-  細條越短代表越貼近零軸。<span class="chip l1">量 ×N</span> 黃＝量突增超過黃門檻、<span class="chip l2">量 ×N</span> 紫＝超過紫門檻。
+  <b>有效訊號＝條件一與條件二同時成立：</b><br>
+  <b>條件一</b>（Babayaga）：MACD(12,26,9) 快線接近零軸（|MACD| &lt; 20根標準差×1.1）。<span style="color:var(--up)">🚀 反彈</span>＝慢線&gt;0、快線≥0、Stoch K&lt;35，且最近 12 根 15m 內出現過「下跌突兀」（量&gt;前一根×2.5 且收&lt;開）；<span style="color:var(--dn)">💀 回調</span>＝慢線&lt;0、快線≤0、Stoch K&gt;70，且最近 12 根 15m 內出現過「上漲突兀」。<br>
+  <b>條件二</b>：該根已收盤K線期間內的小級別K棒（4H/6H 看 15m；12H、1D、2D、3D 看 1H）出現突兀量：<span class="chip l1">黃</span>＝量&gt;前一根×2.5、<span class="chip l2">紫 ⭐</span>＝&gt;×5（紫優先）；🚀 需陰線、💀 需陽線。<br>
+  Stoch K＝sma(stoch(收,高,低,14),3)。「連續符合」只計算 MACD 靠近零軸的連續根數。細條越短代表越貼近零軸。
   點幣種會開啟 TradingView 對應週期。🇺🇸＝美股類合約、🏦＝其他傳統金融（黃金等），沒標記的是加密貨幣。<br>
   這只是「條件篩選」，不是進場訊號，也不保證獲利；請回 TradingView 確認K線型態與關鍵位置。資料為 Binance USDT 永續合約已收盤K棒。
 </div>
@@ -220,38 +223,63 @@ button:disabled{opacity:.6;cursor:default}
     let streak = 0;
     for (let i = last; i >= 0 && state(i) === side; i--) streak++;
 
-    // 突兀量：最近 N 根已收盤K棒中，量比前一根最大者
-    let best = null;
-    for (let i = last; i > last - o.abruptLookback && i >= 1; i--) {
-      const pv = klines[i - 1].v;
-      if (!(pv > 0)) continue;
-      const r = klines[i].v / pv;
-      if (best === null || r > best.ratio) best = { ratio: r, idx: i };
-    }
-    let abrupt = null;
-    if (best && best.ratio > o.vm1) {
-      const k = klines[best.idx];
-      abrupt = {
-        level: best.ratio > o.vm2 ? 2 : 1,
-        ratio: best.ratio,
-        barsAgo: last - best.idx,
-        dir: k.c >= k.o ? 1 : -1,
-        open: k.o
-      };
-    }
     const e60 = ema(closes, 60)[last];
+    const stK = stochK(klines);
     const thr = sd[last] * o.stdMult;
     return {
       side,
       barsInZone: streak,
       closeness: thr > 0 ? Math.abs(macd[last]) / thr : 0,
       macd: macd[last],
+      stochK: stK,
       ema60: e60,
       aboveEma: e60 == null ? null : closes[last] > e60,
       aligned: e60 == null ? false : (side > 0 ? closes[last] > e60 : closes[last] < e60),
-      abrupt,
       close: klines[last].c
     };
+  }
+
+  // ta.sma(ta.stoch(close, high, low, 14), 3) 的最後一個值（與規格相同：以收盤、最高、最低計算）
+  function stochK(klines, len = 14, sm = 3) {
+    const n = klines.length;
+    if (n < len + sm - 1) return null;
+    const raw = [];
+    for (let i = n - sm; i < n; i++) {
+      let hh = -Infinity, ll = Infinity;
+      for (let k = i - len + 1; k <= i; k++) { hh = Math.max(hh, klines[k].h); ll = Math.min(ll, klines[k].l); }
+      if (!(hh > ll)) return null;
+      raw.push(100 * (klines[i].c - ll) / (hh - ll));
+    }
+    return raw.reduce((a, b) => a + b, 0) / sm;
+  }
+
+  // 15m 濾網：最近 lookback 根已收盤K棒內，是否出現「下跌突兀」(量 > 前一根×m1 且 收<開) 或「上漲突兀」(收>開)
+  // k: 已收盤K棒，由舊到新（至少 lookback+1 根才完整）
+  function abrupt15(k, lookback = 12, m1 = 2.5) {
+    let down = false, up = false;
+    for (let i = k.length - 1; i >= Math.max(1, k.length - lookback); i--) {
+      if (k[i].v > k[i - 1].v * m1) {
+        if (k[i].c < k[i].o) down = true;
+        if (k[i].c > k[i].o) up = true;
+      }
+    }
+    return { down, up };
+  }
+
+  // 條件二：sub[0] 只當「前一根」；sub[1..] 為訊號K線期間內的小級別K棒。
+  // side>0（🚀）需陰線；side<0（💀）需陽線。紫(量>前一根×m2)優先，其次取倍數最大者。
+  function subSignal(sub, side, m1 = 2.5, m2 = 5) {
+    let best = null;
+    for (let i = 1; i < sub.length; i++) {
+      const k = sub[i], pv = sub[i - 1].v;
+      if (!(pv > 0)) continue;
+      if (side > 0 ? !(k.c < k.o) : !(k.c > k.o)) continue;
+      const ratio = k.v / pv;
+      if (!(ratio > m1)) continue;
+      const level = ratio > m2 ? 2 : 1;
+      if (!best || level > best.level || (level === best.level && ratio > best.ratio)) best = { level, ratio, idx: i, open: k.o };
+    }
+    return best;
   }
 
   // 把幣安日K線（原始陣列）合併成 nDays 日K線；以 UTC 日期對齊，只保留完整的組
@@ -273,7 +301,7 @@ button:disabled{opacity:.6;cursor:default}
     return out;
   }
 
-  const api = { ema, macdLine, stdevPop, analyze, aggregateDays };
+  const api = { ema, macdLine, stdevPop, analyze, aggregateDays, stochK, abrupt15, subSignal };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Core = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -291,23 +319,24 @@ const TFS=[
 ];
 const HOSTS=['https://api.binance.com','https://data-api.binance.vision'];
 const STABLE=new Set(['USDC','FDUSD','TUSD','USDP','DAI','BUSD','USDD','USD1','EUR','AEUR','XUSD','PAXG','WBTC','WBETH','BFUSD','USDE','RLUSD']);
-const DEF={fKind:'0',nonUs:'XAU,XAG,XPT,XPD,XCU,CL,BZ,NG,HG,EUR,GBP,JPY,AUD',market:'futures',onlyAligned:false,topN:150,stdMult:1.1,minClose:70,vm1:2.5,vm2:5,abLook:3,fDir:'0',sort:'close',onlyAb:false,auto:0,theme:''};
+const DEF={fKind:'0',nonUs:'XAU,XAG,XPT,XPD,XCU,CL,BZ,NG,HG,EUR,GBP,JPY,AUD',market:'futures',onlyAligned:false,topN:150,stdMult:1.1,minClose:0,vm1:2.5,vm2:5,stLo:35,stHi:70,fLook:12,ver:2,fDir:'0',sort:'close',onlyAb:false,auto:0,theme:''};
 const $=id=>document.getElementById(id);
 // 當 exchangeInfo 讀不到或沒有 TradFi 分類時的備援（僅常見美股代號，可能不完整）
 const US_FALLBACK=new Set(['TSLA','AAPL','NVDA','MSTR','AMZN','GOOGL','META','MSFT','HOOD','CRCL','ORCL','DIS','UBER','AMC','HUT','MARA','IONQ','TEM','MRK','PDD','CAT','STRC','ABBV','QQQ','SPY','INTC','AMD','NFLX','PLTR','COIN']);
 
 let S=Object.assign({},DEF);
 try{const t=localStorage.getItem('macdScanner');if(t)S=Object.assign(S,JSON.parse(t));}catch(e){}
+if((S.ver||0)<2){S.minClose=0;S.ver=2;}   // 舊版存的 70% 貼近度會讓結果和規則不一致，升級時重設
 function save(){try{localStorage.setItem('macdScanner',JSON.stringify(S));}catch(e){}}
 function applyTheme(){if(S.theme)document.documentElement.setAttribute('data-theme',S.theme);else document.documentElement.removeAttribute('data-theme');}
 
-const ids=['fKind','nonUs','topN','stdMult','minClose','vm1','vm2','abLook','fDir','sort','auto'];
+const ids=['fKind','nonUs','topN','stdMult','minClose','stLo','stHi','fLook','vm1','vm2','fDir','sort','auto'];
 function fillForm(){ids.forEach(i=>$(i).value=S[i]);$('onlyAl').checked=!!S.onlyAligned;}
 function readForm(){
   const num=(i,lo,hi)=>{let v=parseFloat($(i).value);if(!isFinite(v))v=DEF[i];return Math.min(hi,Math.max(lo,v));};
   const old=S.topN;
   S.topN=Math.round(num('topN',20,300));S.stdMult=num('stdMult',.1,5);S.minClose=num('minClose',0,100);
-  S.vm1=num('vm1',1,20);S.vm2=Math.max(S.vm1,num('vm2',1,30));S.abLook=Math.round(num('abLook',1,10));
+  S.vm1=num('vm1',1,20);S.vm2=Math.max(S.vm1,num('vm2',1,30));S.stLo=num('stLo',1,99);S.stHi=num('stHi',1,99);S.fLook=Math.round(num('fLook',1,48));
   S.fDir=$('fDir').value;S.fKind=$('fKind').value;S.nonUs=$('nonUs').value;S.sort=$('sort').value;S.onlyAb=false;S.onlyAligned=$('onlyAl').checked;S.auto=Math.round(num('auto',0,120));
   save();return old!==S.topN;
 }
@@ -317,7 +346,7 @@ const MK={
   spot:{key:'spot',label:'現貨',hosts:['https://api.binance.com','https://data-api.binance.vision'],p:'/api/v3',tvSuf:''},
   futures:{key:'futures',label:'合約',hosts:['https://fapi.binance.com'],p:'/fapi/v1',tvSuf:'.P'}
 };
-Object.values(MK).forEach(M=>{M.store={};TFS.forEach(t=>M.store[t.k]={});M.tickers={};M.lastClose={};M.symbols=[];M.tradfi=new Set();M.eiOk=false;M.offset=0;M.running=false;M.status='尚未載入';M.err='';M.host=M.hosts[0];M.scanned=false;});
+Object.values(MK).forEach(M=>{M.store={};TFS.forEach(t=>M.store[t.k]={});M.tickers={};M.lastClose={};M.symbols=[];M.k15={};M.sub={};M.extraBusy=false;M.extraAgain=false;M.tradfi=new Set();M.eiOk=false;M.offset=0;M.running=false;M.status='尚未載入';M.err='';M.host=M.hosts[0];M.scanned=false;});
 let timer=null;
 const cur=()=>MK[S.market]||MK.spot;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -349,6 +378,45 @@ function syncUI(){
   $('btnGo').disabled=M.running;
 }
 
+const toK=r=>({t:+r[0],ct:+r[6],o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5]});
+// 條件二的小級別：4H/6H 看 15m；12H/1D（含 2D、3D）看 1H
+const SUBTF=t=>t.ms<=6*3600e3?{iv:'15m',ms:15*60e3,label:'15m'}:{iv:'1h',ms:3600e3,label:'1H'};
+// 條件一的 Stoch：🚀 需 K<超賣門檻、💀 需 K>超買門檻
+const stochOk=r=>r.stochK!=null&&(r.side>0?r.stochK<S.stLo:r.stochK>S.stHi);
+async function pool(n,jobs,fn){let i=0;await Promise.all(Array.from({length:n},async()=>{while(i<jobs.length){const j=jobs[i++];try{await fn(j);}catch(e){}}}));}
+// 只對「MACD 靠近零軸＋Stoch 過關」的標的補抓：15m 濾網資料；再對 15m 濾網也過關者抓小級別K線
+async function ensureExtra(M){
+  if(M.extraBusy){M.extraAgain=true;return;}
+  M.extraBusy=true;
+  try{
+    do{
+      M.extraAgain=false;
+      const rs=[];
+      for(const t of TFS)for(const s of Object.keys(M.store[t.k])){const r=Core.analyze(M.store[t.k][s],{stdMult:S.stdMult});if(r&&stochOk(r))rs.push({t,s,r});}
+      const need15=[...new Set(rs.map(x=>x.s))].filter(s=>!M.k15[s]);
+      await pool(6,need15,async s=>{
+        const raw=await get(M,`${M.p}/klines?symbol=${s}&interval=15m&limit=60`);
+        const now=Date.now()+M.offset;
+        M.k15[s]=raw.filter(r=>r[6]<now).map(toK);
+      });
+      const needSub=[];
+      for(const {t,s,r} of rs){
+        const k15=M.k15[s];if(!k15)continue;
+        const ab=Core.abrupt15(k15,S.fLook,S.vm1);
+        if(!(r.side>0?ab.down:ab.up))continue;
+        const key=t.k+'|'+s;if(!M.sub[key])needSub.push({t,s,key});
+      }
+      await pool(6,needSub,async ({t,s,key})=>{
+        const st=M.store[t.k][s],last=st[st.length-1],sb=SUBTF(t);
+        const raw=await get(M,`${M.p}/klines?symbol=${s}&interval=${sb.iv}&startTime=${last.t-sb.ms}&endTime=${last.ct}&limit=1000`);
+        M.sub[key]=raw.map(toK).filter(k=>k.ct<=last.ct);
+      });
+    }while(M.extraAgain);
+  }catch(e){}
+  finally{M.extraBusy=false;}
+  if(M===cur())renderAll();
+}
+
 async function scan(M){
   M=M||cur();
   if(M.running)return;M.running=true;M.err='';if(M===cur()){showErr('');setProg(0);$('btnGo').disabled=true;}
@@ -378,6 +446,7 @@ async function scan(M){
     }catch(e){M.eiOk=false;}
     M.symbols=list.slice(0,S.topN);
     for(const t of TFS)M.store[t.k]={};
+    M.k15={};M.sub={};
     const jobs=[];
     for(const iv of ['4h','6h','12h','1d','3d'])for(const s of M.symbols)jobs.push([iv,s]);
     let done=0;const total=jobs.length;let idx=0;
@@ -394,7 +463,7 @@ async function scan(M){
             const closed=rows.filter(r=>r[6]<now).slice(-300);
             const expectLast=Math.floor(now/t.ms)*t.ms-1;
             if(!closed.length||expectLast-closed[closed.length-1][6]>2*t.ms){stale.add(s);continue;}
-            M.store[t.k][s]=closed.map(r=>({o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5]}));
+            M.store[t.k][s]=closed.map(toK);
             M.lastClose[t.k]=Math.max(M.lastClose[t.k]||0,closed[closed.length-1][6]);
           }
         }catch(e){errs.push(s+' '+iv+'：'+e.message);}
@@ -403,6 +472,8 @@ async function scan(M){
       }
     };
     await Promise.all(Array.from({length:7},worker));
+    say(M,'條件一過關者：讀取 15m 濾網與小級別K線…');
+    await ensureExtra(M);
     M.scanned=true;
     window.__dbg={kindOf:s=>kindOf(M,s),tradfi:M.tradfi.size,eiOk:M.eiOk};
     if(M===cur())renderAll();
@@ -433,13 +504,20 @@ function nextClose(t){const M=cur();const now=Date.now()+M.offset;const lc=M.las
 function fmtPrice(p){if(!isFinite(p))return '-';if(p>=100)return p.toFixed(2);if(p>=1)return p.toFixed(3);if(p>=0.01)return p.toFixed(5);return p.toPrecision(3);}
 
 function computeTF(t){
-  const opts={stdMult:S.stdMult,vm1:S.vm1,vm2:S.vm2,abruptLookback:S.abLook};
+  const M=cur(),opts={stdMult:S.stdMult};
   const out=[];
-  const st=cur().store[t.k];
+  const st=M.store[t.k];
   for(const s of Object.keys(st)){
-    const r=Core.analyze(st[s],opts);if(!r)continue;
+    const r=Core.analyze(st[s],opts);if(!r)continue;           // 條件一：MACD 靠近零軸＋慢線/快線方向
     if(S.fDir!=='0'&&String(r.side)!==S.fDir)continue;
-    r.kind=kindOf(cur(),s);
+    if(!stochOk(r))continue;                                    // 條件一：Stoch K
+    const k15=M.k15[s];if(!k15)continue;
+    const ab=Core.abrupt15(k15,S.fLook,S.vm1);                  // 條件一：15m 濾網（🚀 要下跌突兀、💀 要上漲突兀）
+    if(!(r.side>0?ab.down:ab.up))continue;
+    const sub=M.sub[t.k+'|'+s];if(!sub)continue;
+    const sg=Core.subSignal(sub,r.side,S.vm1,S.vm2);if(!sg)continue;   // 條件二：該K線期間內的小級別突兀量
+    r.sig=sg;r.subLabel=SUBTF(t).label;
+    r.kind=kindOf(M,s);
     if(S.fKind==='1'&&r.kind!=='crypto')continue;
     if(S.fKind==='2'&&r.kind!=='us')continue;
     if(S.onlyAligned&&!r.aligned)continue;
@@ -479,11 +557,8 @@ function renderAll(){
       const d=el('div','dir '+(r.side>0?'up':'dn'),r.side>0?'🚀 反彈':'💀 回調');
       const mid=el('div');
       const m=el('div','meter');const i=el('i');i.style.width=Math.min(100,Math.max(4,r.closeness*100))+'%';m.append(i);
-      const meta=el('div','meta','連續符合 '+r.barsInZone+' 根 · 貼近度 '+Math.round((1-Math.min(1,r.closeness))*100)+'%');
-      if(r.abrupt){
-        const c=el('span','chip l'+r.abrupt.level,'量 ×'+r.abrupt.ratio.toFixed(1)+(r.abrupt.dir>0?'↑':'↓')+(r.abrupt.barsAgo?` ${r.abrupt.barsAgo}根前`:' 當根'));
-        meta.append(c);
-      }
+      const meta=el('div','meta','連續符合 '+r.barsInZone+' 根 · 貼近度 '+Math.round((1-Math.min(1,r.closeness))*100)+'% · Stoch K '+r.stochK.toFixed(0));
+      meta.append(el('span','chip l'+r.sig.level,r.subLabel+(r.side>0?' 陰線':' 陽線')+' 量×'+r.sig.ratio.toFixed(1)+(r.sig.level===2?' ⭐':'')));
       meta.append(el('span','chip '+(r.aligned?'ok':'no'),'EMA60'+(r.aboveEma?'之上':'之下')));
       mid.append(m,meta);
       const tk=cur().tickers[r.sym]||{};
@@ -518,7 +593,7 @@ $('btnTheme').onclick=()=>{
 };
 ids.concat(['onlyAl']).forEach(i=>$(i).addEventListener('change',()=>{
   const needReload=readForm();
-  if(needReload){Object.values(MK).forEach(M=>{M.scanned=false;});if(!cur().running)scan(cur());else renderAll();}else renderAll();
+  if(needReload){Object.values(MK).forEach(M=>{M.scanned=false;});if(!cur().running)scan(cur());else renderAll();}else{renderAll();if(!cur().running)ensureExtra(cur());}
   schedule();
 }));
 S.market='futures'; // 只顯示合約
