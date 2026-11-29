@@ -128,7 +128,7 @@ button:disabled{opacity:.6;cursor:default}
   <label>標的類型
     <select id="fKind"><option value="0">全部</option><option value="1">只看加密貨幣</option><option value="2">只看美股類 🇺🇸</option></select></label>
   <label>非美股的傳統金融代號（逗號分隔，會標 🏦）<input type="text" id="nonUs"></label>
-  <label class="chk"><input type="checkbox" id="onlyAb"> 只顯示有突兀量的</label>
+  
   <label class="chk"><input type="checkbox" id="onlyAl"> 只顯示較佳（🚀在EMA60上／💀在EMA60下）</label>
   <label>自動更新（分鐘，0＝關閉）<input type="number" id="auto" min="0" max="120" step="5"></label>
 </div>
@@ -302,13 +302,13 @@ function save(){try{localStorage.setItem('macdScanner',JSON.stringify(S));}catch
 function applyTheme(){if(S.theme)document.documentElement.setAttribute('data-theme',S.theme);else document.documentElement.removeAttribute('data-theme');}
 
 const ids=['fKind','nonUs','topN','stdMult','minClose','vm1','vm2','abLook','fDir','sort','auto'];
-function fillForm(){ids.forEach(i=>$(i).value=S[i]);$('onlyAb').checked=!!S.onlyAb;$('onlyAl').checked=!!S.onlyAligned;}
+function fillForm(){ids.forEach(i=>$(i).value=S[i]);$('onlyAl').checked=!!S.onlyAligned;}
 function readForm(){
   const num=(i,lo,hi)=>{let v=parseFloat($(i).value);if(!isFinite(v))v=DEF[i];return Math.min(hi,Math.max(lo,v));};
   const old=S.topN;
   S.topN=Math.round(num('topN',20,300));S.stdMult=num('stdMult',.1,5);S.minClose=num('minClose',0,100);
   S.vm1=num('vm1',1,20);S.vm2=Math.max(S.vm1,num('vm2',1,30));S.abLook=Math.round(num('abLook',1,10));
-  S.fDir=$('fDir').value;S.fKind=$('fKind').value;S.nonUs=$('nonUs').value;S.sort=$('sort').value;S.onlyAb=$('onlyAb').checked;S.onlyAligned=$('onlyAl').checked;S.auto=Math.round(num('auto',0,120));
+  S.fDir=$('fDir').value;S.fKind=$('fKind').value;S.nonUs=$('nonUs').value;S.sort=$('sort').value;S.onlyAb=false;S.onlyAligned=$('onlyAl').checked;S.auto=Math.round(num('auto',0,120));
   save();return old!==S.topN;
 }
 
@@ -442,7 +442,6 @@ function computeTF(t){
     r.kind=kindOf(cur(),s);
     if(S.fKind==='1'&&r.kind!=='crypto')continue;
     if(S.fKind==='2'&&r.kind!=='us')continue;
-    if(S.onlyAb&&!r.abrupt)continue;
     if(S.onlyAligned&&!r.aligned)continue;
     if((1-Math.min(1,r.closeness))*100<S.minClose)continue;
     out.push(Object.assign({sym:s},r));
@@ -517,7 +516,7 @@ $('btnTheme').onclick=()=>{
   const dark=S.theme?S.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;
   S.theme=dark?'light':'dark';save();applyTheme();
 };
-ids.concat(['onlyAb','onlyAl']).forEach(i=>$(i).addEventListener('change',()=>{
+ids.concat(['onlyAl']).forEach(i=>$(i).addEventListener('change',()=>{
   const needReload=readForm();
   if(needReload){Object.values(MK).forEach(M=>{M.scanned=false;});if(!cur().running)scan(cur());else renderAll();}else renderAll();
   schedule();
